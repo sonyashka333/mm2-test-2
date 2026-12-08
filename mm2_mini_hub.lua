@@ -1,4 +1,4 @@
--- MM2 Minimal ESP + Aimbot + Visuals + Movement + Coin Farm (PC / Mobile / Tablet)
+-- MM2 Minimal ESP + Aimbot + Silent Aim FOV + Visuals + Movement + Coin Farm (PC / Mobile / Tablet)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -12,9 +12,17 @@ local Config = {
 	ESPEnabled = true,
 	VisualsEnabled = true,
 	WorldGFXEnabled = false,
+
 	AimbotEnabled = false,
 	AimSmoothness = 0.18, -- 0.05 (плавно) .. 1 (резко)
 	AimFOV = 160,         -- радиус захвата в пикселях от центра экрана
+	FOVValues = { 110, 160, 230, 310 },
+	FOVIndex = 2,
+	ShowFOVCircle = true,
+
+	SilentAimEnabled = false,
+	SilentAimHitChance = 100,
+
 	TargetRole = "All",   -- "All", "Murderer", "Sheriff"
 
 	FlyEnabled = false,
@@ -244,7 +252,7 @@ end
 
 Players.PlayerRemoving:Connect(clearPlayerVisualsFor)
 
--- Поиск лучшей цели для Aimbot
+-- Поиск лучшей цели в пределах FOV
 local function getBestTarget()
 	local viewportSize = Camera.ViewportSize
 	local screenCenter = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
@@ -277,6 +285,81 @@ local function getBestTarget()
 	end
 
 	return closestPart
+end
+
+local function getSilentTarget()
+	if not Config.SilentAimEnabled then
+		return nil
+	end
+	if Config.SilentAimHitChance < 100 and math.random(1, 100) > Config.SilentAimHitChance then
+		return nil
+	end
+	return getBestTarget()
+end
+
+-- Визуальный круг FOV (Drawing API при поддержке средой)
+local fovCircle = nil
+if typeof(Drawing) == "table" and typeof(Drawing.new) == "function" then
+	pcall(function()
+		fovCircle = Drawing.new("Circle")
+		fovCircle.Thickness = 1.5
+		fovCircle.NumSides = 64
+		fovCircle.Filled = false
+		fovCircle.Transparency = 0.75
+		fovCircle.Color = Color3.fromRGB(255, 255, 255)
+		fovCircle.Visible = false
+	end)
+end
+
+local function updateFOVCircle()
+	if not fovCircle then return end
+
+	local shouldShow = Config.ShowFOVCircle and (Config.AimbotEnabled or Config.SilentAimEnabled)
+	fovCircle.Visible = shouldShow
+	if not shouldShow then return end
+
+	local viewportSize = Camera.ViewportSize
+	fovCircle.Position = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
+	fovCircle.Radius = Config.AimFOV
+	fovCircle.Color = Config.SilentAimEnabled and Color3.fromRGB(90, 220, 255) or Color3.fromRGB(255, 255, 255)
+end
+
+-- Перехват лучей и выстрелов для Silent Aim (безопасно при отсутствии хуков)
+do
+	local hookMetamethod = hookmetamethod or (hookfunction and getrawmetamethod)
+	if typeof(hookMetamethod) == "function" and typeof(getnamecallmethod) == "function" then
+		pcall(function()
+			local oldNamecall
+			oldNamecall = hookMetamethod(game, "__namecall", function(self, ...)
+				local method = getnamecallmethod()
+				local targetPart = getSilentTarget()
+
+				if targetPart and targetPart.Parent then
+					local args = { ... }
+					if self == workspace and method == "Raycast" and typeof(args[1]) == "Vector3" then
+						args[2] = targetPart.Position - args[1]
+						return oldNamecall(self, table.unpack(args))
+					elseif self == workspace and (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList") and typeof(args[1]) == "Ray" then
+						local origin = args[1].Origin
+						local direction = (targetPart.Position - origin).Unit * args[1].Direction.Magnitude
+						args[1] = Ray.new(origin, direction)
+						return oldNamecall(self, table.unpack(args))
+					elseif method == "FireServer" then
+						for i, v in ipairs(args) do
+							if typeof(v) == "Vector3" then
+								args[i] = targetPart.Position
+							elseif typeof(v) == "CFrame" then
+								args[i] = CFrame.new(targetPart.Position)
+							end
+						end
+						return oldNamecall(self, table.unpack(args))
+					end
+				end
+
+				return oldNamecall(self, ...)
+			end)
+		end)
+	end
 end
 
 -- Логика Noclip, Speed, Jump и Fly
@@ -499,7 +582,7 @@ local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 local oldGui = playerGui:FindFirstChild("MM2_MiniHub")
 if oldGui then oldGui:Destroy() end
 
-local expandedHeight = 382
+local expandedHeight = 466
 local collapsedHeight = 30
 
 local screenGui = Instance.new("ScreenGui")
@@ -511,7 +594,7 @@ screenGui.Parent = playerGui
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "Main"
 mainFrame.Size = UDim2.fromOffset(188, expandedHeight)
-mainFrame.Position = UDim2.new(0, 14, 0.2, 0)
+mainFrame.Position = UDim2.new(0, 14, 0.14, 0)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
 mainFrame.BackgroundTransparency = 0.12
 mainFrame.BorderSizePixel = 0
@@ -675,7 +758,7 @@ local function makeCycleRow(labelText, initialValueText, onCycle)
 	return mainBtn
 end
 
--- Визуалы, Aimbot и Coin Farm
+-- Визуалы, Aimbot, Silent Aim + FOV и Coin Farm
 makeToggle("ESP", Config.ESPEnabled, function(val)
 	Config.ESPEnabled = val
 	updateESP()
@@ -693,6 +776,24 @@ end)
 
 makeToggle("AIMBOT", Config.AimbotEnabled, function(val)
 	Config.AimbotEnabled = val
+	updateFOVCircle()
+end)
+
+makeToggle("SILENT AIM", Config.SilentAimEnabled, function(val)
+	Config.SilentAimEnabled = val
+	updateFOVCircle()
+end)
+
+makeToggle("FOV RING", Config.ShowFOVCircle, function(val)
+	Config.ShowFOVCircle = val
+	updateFOVCircle()
+end)
+
+makeCycleRow("FOV", tostring(Config.AimFOV), function()
+	Config.FOVIndex = (Config.FOVIndex % #Config.FOVValues) + 1
+	Config.AimFOV = Config.FOVValues[Config.FOVIndex]
+	updateFOVCircle()
+	return Config.AimFOV
 end)
 
 local roleBtn = Instance.new("TextButton")
@@ -796,7 +897,7 @@ minimizeBtn.MouseButton1Click:Connect(function()
 	mainFrame.Size = minimized and UDim2.fromOffset(188, collapsedHeight) or UDim2.fromOffset(188, expandedHeight)
 end)
 
--- Основной цикл обновления ESP, визуалов, движения, автофарма и наведения камеры
+-- Основной цикл обновления ESP, визуалов, движения, автофарма, FOV и наведения камеры
 local lastEspUpdate = 0
 RunService.RenderStepped:Connect(function(dt)
 	local now = os.clock()
@@ -804,6 +905,8 @@ RunService.RenderStepped:Connect(function(dt)
 		lastEspUpdate = now
 		updateESP()
 	end
+
+	updateFOVCircle()
 
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
