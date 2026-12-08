@@ -3,9 +3,12 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
-local Camera = workspace.CurrentCamera
 
 local LocalPlayer = Players.LocalPlayer
+
+local function getCamera()
+	return workspace.CurrentCamera
+end
 
 -- Настройки
 local Config = {
@@ -41,7 +44,7 @@ local Config = {
 	CoinFarmEnabled = false,
 	CoinFarmSpeedValues = { 28, 42, 60 },
 	CoinFarmSpeedIndex = 2,
-	CoinScanInterval = 0.35
+	CoinScanInterval = 1.5
 }
 
 -- Цвета ролей
@@ -254,7 +257,10 @@ Players.PlayerRemoving:Connect(clearPlayerVisualsFor)
 
 -- Поиск лучшей цели в пределах FOV
 local function getBestTarget()
-	local viewportSize = Camera.ViewportSize
+	local cam = getCamera()
+	if not cam then return nil end
+
+	local viewportSize = cam.ViewportSize
 	local screenCenter = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
 
 	local closestPart = nil
@@ -271,7 +277,7 @@ local function getBestTarget()
 				local roleMatch = (Config.TargetRole == "All") or (role == Config.TargetRole)
 
 				if roleMatch then
-					local screenPos, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
+					local screenPos, onScreen = cam:WorldToViewportPoint(targetPart.Position)
 					if onScreen and screenPos.Z > 0 then
 						local dist = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
 						if dist < shortestDist then
@@ -314,11 +320,12 @@ end
 local function updateFOVCircle()
 	if not fovCircle then return end
 
-	local shouldShow = Config.ShowFOVCircle and (Config.AimbotEnabled or Config.SilentAimEnabled)
+	local cam = getCamera()
+	local shouldShow = Config.ShowFOVCircle and cam and (Config.AimbotEnabled or Config.SilentAimEnabled)
 	fovCircle.Visible = shouldShow
 	if not shouldShow then return end
 
-	local viewportSize = Camera.ViewportSize
+	local viewportSize = cam.ViewportSize
 	fovCircle.Position = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
 	fovCircle.Radius = Config.AimFOV
 	fovCircle.Color = Config.SilentAimEnabled and Color3.fromRGB(90, 220, 255) or Color3.fromRGB(255, 255, 255)
@@ -364,6 +371,8 @@ end
 
 -- Логика Noclip, Speed, Jump и Fly
 local savedPartCollisions = {}
+local noclipDirty = true
+local charDescConn = nil
 
 local function restoreNoclipCollisions()
 	for part, canCollide in pairs(savedPartCollisions) do
@@ -372,9 +381,10 @@ local function restoreNoclipCollisions()
 		end
 		savedPartCollisions[part] = nil
 	end
+	noclipDirty = true
 end
 
-local function updateNoclip()
+local function refreshNoclipState()
 	local char = LocalPlayer.Character
 	if not char then
 		restoreNoclipCollisions()
@@ -386,6 +396,9 @@ local function updateNoclip()
 		restoreNoclipCollisions()
 		return
 	end
+
+	if not noclipDirty then return end
+	noclipDirty = false
 
 	for _, obj in ipairs(char:GetDescendants()) do
 		if obj:IsA("BasePart") then
@@ -400,17 +413,17 @@ end
 local function applyMovementStats(hum)
 	if not hum then return end
 
-	if Config.SpeedEnabled then
-		hum.WalkSpeed = Config.SpeedValues[Config.SpeedIndex] or 28
-	elseif hum.WalkSpeed ~= 16 and not Config.FlyEnabled then
-		hum.WalkSpeed = 16
+	local desiredSpeed = Config.SpeedEnabled and (Config.SpeedValues[Config.SpeedIndex] or 28) or 16
+	if not Config.FlyEnabled and hum.WalkSpeed ~= desiredSpeed then
+		hum.WalkSpeed = desiredSpeed
 	end
 
-	if Config.JumpEnabled then
+	local desiredJump = Config.JumpEnabled and (Config.JumpValues[Config.JumpIndex] or 75) or 50
+	if not hum.UseJumpPower then
 		hum.UseJumpPower = true
-		hum.JumpPower = Config.JumpValues[Config.JumpIndex] or 75
-	elseif hum.UseJumpPower and hum.JumpPower ~= 50 then
-		hum.JumpPower = 50
+	end
+	if hum.JumpPower ~= desiredJump then
+		hum.JumpPower = desiredJump
 	end
 end
 
@@ -418,17 +431,16 @@ local function updateFly(dt)
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local cam = getCamera()
 
-	if not Config.FlyEnabled or not hum or not root or hum.Health <= 0 then
+	if not Config.FlyEnabled or not hum or not root or not cam or hum.Health <= 0 then
 		return
 	end
 
-	hum.PlatformStand = false
-
 	local moveDir = Vector3.zero
 	if UserInputService.TouchEnabled and hum.MoveDirection.Magnitude > 0.05 then
-		local camLook = Camera.CFrame.LookVector
-		local camRight = Camera.CFrame.RightVector
+		local camLook = cam.CFrame.LookVector
+		local camRight = cam.CFrame.RightVector
 		local flatLook = Vector3.new(camLook.X, 0, camLook.Z)
 		local flatRight = Vector3.new(camRight.X, 0, camRight.Z)
 		if flatLook.Magnitude > 0 then flatLook = flatLook.Unit end
@@ -436,9 +448,9 @@ local function updateFly(dt)
 
 		local forwardAmt = hum.MoveDirection:Dot(flatLook)
 		local rightAmt = hum.MoveDirection:Dot(flatRight)
-		moveDir = (Camera.CFrame.LookVector * forwardAmt) + (Camera.CFrame.RightVector * rightAmt)
+		moveDir = (cam.CFrame.LookVector * forwardAmt) + (cam.CFrame.RightVector * rightAmt)
 	else
-		local camCF = Camera.CFrame
+		local camCF = cam.CFrame
 		if UserInputService:IsKeyDown(Enum.KeyCode.W) or UserInputService:IsKeyDown(Enum.KeyCode.Up) then
 			moveDir += camCF.LookVector
 		end
@@ -463,11 +475,12 @@ local function updateFly(dt)
 		moveDir = moveDir.Unit
 	end
 
+	local stepDt = math.min(dt, 0.05)
 	root.AssemblyLinearVelocity = moveDir * Config.FlySpeed
-	root.CFrame = root.CFrame + (moveDir * Config.FlySpeed * math.min(dt, 0.05))
+	root.CFrame = root.CFrame + (moveDir * Config.FlySpeed * stepDt)
 end
 
--- Автофарм монет (поиск монет и плавное подтягивание персонажа)
+-- Автофарм монет (кеширование + поток добавления монет без полного скана всего мира каждый кадр)
 local cachedCoins = {}
 local lastCoinScan = 0
 local currentCoinTarget = nil
@@ -476,7 +489,8 @@ local function isCoinPart(obj)
 	if not obj or not obj.Parent or not obj:IsA("BasePart") then
 		return false
 	end
-	if obj:FindFirstAncestorOfClass("Model") and obj:FindFirstAncestorOfClass("Model"):FindFirstChildOfClass("Humanoid") then
+	local ancestorModel = obj:FindFirstAncestorOfClass("Model")
+	if ancestorModel and ancestorModel:FindFirstChildOfClass("Humanoid") then
 		return false
 	end
 	local nameLower = string.lower(obj.Name)
@@ -490,6 +504,12 @@ local function isCoinPart(obj)
 	return false
 end
 
+workspace.DescendantAdded:Connect(function(desc)
+	if isCoinPart(desc) then
+		table.insert(cachedCoins, desc)
+	end
+end)
+
 local function scanCoins()
 	table.clear(cachedCoins)
 	for _, desc in ipairs(workspace:GetDescendants()) do
@@ -501,7 +521,10 @@ end
 
 local function getClosestCoin(fromPos)
 	local now = os.clock()
-	if now - lastCoinScan >= Config.CoinScanInterval or #cachedCoins == 0 then
+	if now - lastCoinScan >= Config.CoinScanInterval then
+		lastCoinScan = now
+		scanCoins()
+	elseif #cachedCoins == 0 and now - lastCoinScan >= 0.6 then
 		lastCoinScan = now
 		scanCoins()
 	end
@@ -541,11 +564,6 @@ local function updateCoinFarm(dt)
 
 	if not currentCoinTarget or not currentCoinTarget.Parent or not currentCoinTarget:IsA("BasePart") then
 		currentCoinTarget = getClosestCoin(root.Position)
-	elseif os.clock() - lastCoinScan >= Config.CoinScanInterval then
-		local closerCoin = getClosestCoin(root.Position)
-		if closerCoin then
-			currentCoinTarget = closerCoin
-		end
 	end
 
 	if currentCoinTarget then
@@ -555,12 +573,11 @@ local function updateCoinFarm(dt)
 		local speed = Config.CoinFarmSpeedValues[Config.CoinFarmSpeedIndex] or 42
 		local step = speed * math.min(dt, 0.05)
 
-		hum.PlatformStand = false
-		if dist > 0.1 then
+		if dist > 0.25 then
 			local dir = delta.Unit
 			local moveDist = math.min(step, dist)
 			root.AssemblyLinearVelocity = dir * speed
-			root.CFrame = CFrame.new(root.Position + dir * moveDist, Vector3.new(targetPos.X, root.Position.Y, targetPos.Z))
+			root.CFrame = root.CFrame + (dir * moveDist)
 		else
 			root.AssemblyLinearVelocity = Vector3.zero
 			currentCoinTarget = getClosestCoin(root.Position)
@@ -568,14 +585,35 @@ local function updateCoinFarm(dt)
 	end
 end
 
-LocalPlayer.CharacterAdded:Connect(function(char)
+local function bindCharacter(char)
 	table.clear(savedPartCollisions)
+	noclipDirty = true
 	currentCoinTarget = nil
+
+	if charDescConn then
+		charDescConn:Disconnect()
+		charDescConn = nil
+	end
+
+	charDescConn = char.DescendantAdded:Connect(function(obj)
+		if obj:IsA("BasePart") and (Config.NoclipEnabled or Config.CoinFarmEnabled) then
+			if savedPartCollisions[obj] == nil then
+				savedPartCollisions[obj] = obj.CanCollide
+			end
+			obj.CanCollide = false
+		end
+	end)
+
 	local hum = char:WaitForChild("Humanoid", 5)
 	if hum then
 		applyMovementStats(hum)
 	end
-end)
+end
+
+if LocalPlayer.Character then
+	bindCharacter(LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(bindCharacter)
 
 -- Минималистичный GUI (ПК / Телефон / Планшет)
 local playerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -820,8 +858,11 @@ end)
 makeToggle("COIN FARM", Config.CoinFarmEnabled, function(val)
 	Config.CoinFarmEnabled = val
 	currentCoinTarget = nil
+	noclipDirty = true
 	if val then
+		lastCoinScan = os.clock()
 		scanCoins()
+		refreshNoclipState()
 	else
 		local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 		if root then
@@ -847,7 +888,10 @@ end)
 
 makeToggle("NOCLIP", Config.NoclipEnabled, function(val)
 	Config.NoclipEnabled = val
-	if not val and not Config.CoinFarmEnabled then
+	noclipDirty = true
+	if val then
+		refreshNoclipState()
+	elseif not Config.CoinFarmEnabled then
 		restoreNoclipCollisions()
 	end
 end)
@@ -856,16 +900,16 @@ local speedLabelBtn = makeCycleRow("SPEED", tostring(Config.SpeedValues[Config.S
 	Config.SpeedIndex = (Config.SpeedIndex % #Config.SpeedValues) + 1
 	local nextSpeed = Config.SpeedValues[Config.SpeedIndex]
 	if Config.SpeedEnabled and LocalPlayer.Character then
-		local hum = LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		if hum then hum.WalkSpeed = nextSpeed end
+		applyMovementStats(LocalPlayer.Character:FindFirstChildOfClass("Humanoid"))
 	end
 	return nextSpeed
 end)
 
 makeToggle("SPEED ON", Config.SpeedEnabled, function(val)
 	Config.SpeedEnabled = val
-	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-	applyMovementStats(hum)
+	if LocalPlayer.Character then
+		applyMovementStats(LocalPlayer.Character:FindFirstChildOfClass("Humanoid"))
+	end
 	speedLabelBtn.Text = "SPEED: " .. tostring(Config.SpeedValues[Config.SpeedIndex])
 end)
 
@@ -873,19 +917,16 @@ local jumpLabelBtn = makeCycleRow("JUMP", tostring(Config.JumpValues[Config.Jump
 	Config.JumpIndex = (Config.JumpIndex % #Config.JumpValues) + 1
 	local nextJump = Config.JumpValues[Config.JumpIndex]
 	if Config.JumpEnabled and LocalPlayer.Character then
-		local hum = LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		if hum then
-			hum.UseJumpPower = true
-			hum.JumpPower = nextJump
-		end
+		applyMovementStats(LocalPlayer.Character:FindFirstChildOfClass("Humanoid"))
 	end
 	return nextJump
 end)
 
 makeToggle("JUMP ON", Config.JumpEnabled, function(val)
 	Config.JumpEnabled = val
-	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-	applyMovementStats(hum)
+	if LocalPlayer.Character then
+		applyMovementStats(LocalPlayer.Character:FindFirstChildOfClass("Humanoid"))
+	end
 	jumpLabelBtn.Text = "JUMP: " .. tostring(Config.JumpValues[Config.JumpIndex])
 end)
 
@@ -897,37 +938,35 @@ minimizeBtn.MouseButton1Click:Connect(function()
 	mainFrame.Size = minimized and UDim2.fromOffset(188, collapsedHeight) or UDim2.fromOffset(188, expandedHeight)
 end)
 
--- Основной цикл обновления ESP, визуалов, движения, автофарма, FOV и наведения камеры
+-- Физика движения в Stepped (не конфликтует с камерой в RenderStepped)
+RunService.Stepped:Connect(function(_, dt)
+	refreshNoclipState()
+	if Config.CoinFarmEnabled then
+		updateCoinFarm(dt)
+	elseif Config.FlyEnabled then
+		updateFly(dt)
+	end
+end)
+
+-- Визуалы и наведение камеры в RenderStepped
 local lastEspUpdate = 0
 RunService.RenderStepped:Connect(function(dt)
 	local now = os.clock()
-	if now - lastEspUpdate >= 0.2 then
+	if now - lastEspUpdate >= 0.3 then
 		lastEspUpdate = now
 		updateESP()
 	end
 
 	updateFOVCircle()
 
-	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if hum then
-		applyMovementStats(hum)
-	end
-
-	updateNoclip()
-	if Config.CoinFarmEnabled then
-		updateCoinFarm(dt)
-	else
-		updateFly(dt)
-	end
-
 	if Config.AimbotEnabled then
+		local cam = getCamera()
 		local targetPart = getBestTarget()
-		if targetPart then
-			local currentCFrame = Camera.CFrame
+		if cam and targetPart then
+			local currentCFrame = cam.CFrame
 			local desiredCFrame = CFrame.lookAt(currentCFrame.Position, targetPart.Position)
 			local alpha = math.clamp(Config.AimSmoothness * (dt * 60), 0.05, 1)
-			Camera.CFrame = currentCFrame:Lerp(desiredCFrame, alpha)
+			cam.CFrame = currentCFrame:Lerp(desiredCFrame, alpha)
 		end
 	end
 end)
