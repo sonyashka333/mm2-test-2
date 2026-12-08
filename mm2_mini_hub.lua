@@ -1,4 +1,4 @@
--- MM2 Minimal ESP + Aimbot + Visuals + Movement (PC / Mobile / Tablet)
+-- MM2 Minimal ESP + Aimbot + Visuals + Movement + Coin Farm (PC / Mobile / Tablet)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -13,9 +13,9 @@ local Config = {
 	VisualsEnabled = true,
 	WorldGFXEnabled = false,
 	AimbotEnabled = false,
-	AimSmoothness = 0.18,
-	AimFOV = 160,
-	TargetRole = "All",
+	AimSmoothness = 0.18, -- 0.05 (плавно) .. 1 (резко)
+	AimFOV = 160,         -- радиус захвата в пикселях от центра экрана
+	TargetRole = "All",   -- "All", "Murderer", "Sheriff"
 
 	FlyEnabled = false,
 	FlySpeed = 55,
@@ -28,9 +28,15 @@ local Config = {
 
 	JumpEnabled = false,
 	JumpValues = { 50, 75, 105 },
-	JumpIndex = 2
+	JumpIndex = 2,
+
+	CoinFarmEnabled = false,
+	CoinFarmSpeedValues = { 28, 42, 60 },
+	CoinFarmSpeedIndex = 2,
+	CoinScanInterval = 0.35
 }
 
+-- Цвета ролей
 local RoleColors = {
 	Murderer = Color3.fromRGB(255, 55, 55),
 	Sheriff  = Color3.fromRGB(55, 145, 255),
@@ -38,6 +44,7 @@ local RoleColors = {
 	Unknown  = Color3.fromRGB(200, 200, 200)
 }
 
+-- Определение роли игрока в MM2 по предметам
 local function getPlayerRole(plr)
 	if not plr or not plr.Character then return "Unknown" end
 	local char = plr.Character
@@ -55,6 +62,7 @@ local function getPlayerRole(plr)
 	end
 end
 
+-- Управление визуалами мира (с сохранением оригинальных настроек)
 local originalLighting = {
 	Brightness = Lighting.Brightness,
 	ExposureCompensation = Lighting.ExposureCompensation,
@@ -66,7 +74,9 @@ local worldEffects = {}
 
 local function applyWorldGFX(enabled)
 	for _, obj in ipairs(worldEffects) do
-		if obj and obj.Parent then obj:Destroy() end
+		if obj and obj.Parent then
+			obj:Destroy()
+		end
 	end
 	table.clear(worldEffects)
 
@@ -112,6 +122,7 @@ local function applyWorldGFX(enabled)
 	table.insert(worldEffects, atmosphere)
 end
 
+-- Управление ESP (Highlight + BillboardGui со статусом и дистанцией)
 local playerVisuals = {}
 
 local function clearPlayerVisualsFor(plr)
@@ -147,6 +158,7 @@ local function updateESP()
 			if hum and hum.Health > 0 and root and head then
 				local role = getPlayerRole(plr)
 				local color = RoleColors[role] or RoleColors.Unknown
+
 				local data = playerVisuals[plr]
 				if not data then
 					data = {}
@@ -200,6 +212,7 @@ local function updateESP()
 						stroke.Thickness = 1
 						stroke.Transparency = 0.35
 						stroke.Parent = label
+
 						data.Billboard = bb
 					end
 
@@ -212,7 +225,9 @@ local function updateESP()
 						label.Text = string.format("%s\n%s%s", plr.DisplayName, role, distText)
 						label.TextColor3 = color
 						local border = label:FindFirstChild("Border")
-						if border then border.Color = color end
+						if border then
+							border.Color = color
+						end
 					end
 				elseif data.Billboard then
 					data.Billboard:Destroy()
@@ -229,9 +244,11 @@ end
 
 Players.PlayerRemoving:Connect(clearPlayerVisualsFor)
 
+-- Поиск лучшей цели для Aimbot
 local function getBestTarget()
 	local viewportSize = Camera.ViewportSize
 	local screenCenter = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
+
 	local closestPart = nil
 	local shortestDist = Config.AimFOV
 
@@ -240,9 +257,11 @@ local function getBestTarget()
 			local char = plr.Character
 			local hum = char:FindFirstChildOfClass("Humanoid")
 			local targetPart = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+
 			if hum and hum.Health > 0 and targetPart then
 				local role = getPlayerRole(plr)
 				local roleMatch = (Config.TargetRole == "All") or (role == Config.TargetRole)
+
 				if roleMatch then
 					local screenPos, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
 					if onScreen and screenPos.Z > 0 then
@@ -256,9 +275,11 @@ local function getBestTarget()
 			end
 		end
 	end
+
 	return closestPart
 end
 
+-- Логика Noclip, Speed, Jump и Fly
 local savedPartCollisions = {}
 
 local function restoreNoclipCollisions()
@@ -276,10 +297,13 @@ local function updateNoclip()
 		restoreNoclipCollisions()
 		return
 	end
-	if not Config.NoclipEnabled then
+
+	local shouldNoclip = Config.NoclipEnabled or Config.CoinFarmEnabled
+	if not shouldNoclip then
 		restoreNoclipCollisions()
 		return
 	end
+
 	for _, obj in ipairs(char:GetDescendants()) do
 		if obj:IsA("BasePart") then
 			if savedPartCollisions[obj] == nil then
@@ -292,11 +316,13 @@ end
 
 local function applyMovementStats(hum)
 	if not hum then return end
+
 	if Config.SpeedEnabled then
 		hum.WalkSpeed = Config.SpeedValues[Config.SpeedIndex] or 28
 	elseif hum.WalkSpeed ~= 16 and not Config.FlyEnabled then
 		hum.WalkSpeed = 16
 	end
+
 	if Config.JumpEnabled then
 		hum.UseJumpPower = true
 		hum.JumpPower = Config.JumpValues[Config.JumpIndex] or 75
@@ -309,9 +335,13 @@ local function updateFly(dt)
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if not Config.FlyEnabled or not hum or not root or hum.Health <= 0 then return end
+
+	if not Config.FlyEnabled or not hum or not root or hum.Health <= 0 then
+		return
+	end
 
 	hum.PlatformStand = false
+
 	local moveDir = Vector3.zero
 	if UserInputService.TouchEnabled and hum.MoveDirection.Magnitude > 0.05 then
 		local camLook = Camera.CFrame.LookVector
@@ -320,34 +350,156 @@ local function updateFly(dt)
 		local flatRight = Vector3.new(camRight.X, 0, camRight.Z)
 		if flatLook.Magnitude > 0 then flatLook = flatLook.Unit end
 		if flatRight.Magnitude > 0 then flatRight = flatRight.Unit end
+
 		local forwardAmt = hum.MoveDirection:Dot(flatLook)
 		local rightAmt = hum.MoveDirection:Dot(flatRight)
 		moveDir = (Camera.CFrame.LookVector * forwardAmt) + (Camera.CFrame.RightVector * rightAmt)
 	else
 		local camCF = Camera.CFrame
-		if UserInputService:IsKeyDown(Enum.KeyCode.W) or UserInputService:IsKeyDown(Enum.KeyCode.Up) then moveDir += camCF.LookVector end
-		if UserInputService:IsKeyDown(Enum.KeyCode.S) or UserInputService:IsKeyDown(Enum.KeyCode.Down) then moveDir -= camCF.LookVector end
-		if UserInputService:IsKeyDown(Enum.KeyCode.D) or UserInputService:IsKeyDown(Enum.KeyCode.Right) then moveDir += camCF.RightVector end
-		if UserInputService:IsKeyDown(Enum.KeyCode.A) or UserInputService:IsKeyDown(Enum.KeyCode.Left) then moveDir -= camCF.RightVector end
-		if UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:IsKeyDown(Enum.KeyCode.E) then moveDir += Vector3.yAxis end
-		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.Q) then moveDir -= Vector3.yAxis end
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) or UserInputService:IsKeyDown(Enum.KeyCode.Up) then
+			moveDir += camCF.LookVector
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) or UserInputService:IsKeyDown(Enum.KeyCode.Down) then
+			moveDir -= camCF.LookVector
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) or UserInputService:IsKeyDown(Enum.KeyCode.Right) then
+			moveDir += camCF.RightVector
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) or UserInputService:IsKeyDown(Enum.KeyCode.Left) then
+			moveDir -= camCF.RightVector
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:IsKeyDown(Enum.KeyCode.E) then
+			moveDir += Vector3.yAxis
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.Q) then
+			moveDir -= Vector3.yAxis
+		end
 	end
-	if moveDir.Magnitude > 0 then moveDir = moveDir.Unit end
+
+	if moveDir.Magnitude > 0 then
+		moveDir = moveDir.Unit
+	end
+
 	root.AssemblyLinearVelocity = moveDir * Config.FlySpeed
 	root.CFrame = root.CFrame + (moveDir * Config.FlySpeed * math.min(dt, 0.05))
 end
 
+-- Автофарм монет (поиск монет и плавное подтягивание персонажа)
+local cachedCoins = {}
+local lastCoinScan = 0
+local currentCoinTarget = nil
+
+local function isCoinPart(obj)
+	if not obj or not obj.Parent or not obj:IsA("BasePart") then
+		return false
+	end
+	if obj:FindFirstAncestorOfClass("Model") and obj:FindFirstAncestorOfClass("Model"):FindFirstChildOfClass("Humanoid") then
+		return false
+	end
+	local nameLower = string.lower(obj.Name)
+	local parentNameLower = obj.Parent and string.lower(obj.Parent.Name) or ""
+	if nameLower == "coin_server" or nameLower == "coin" or string.find(nameLower, "coin", 1, true) then
+		return true
+	end
+	if string.find(parentNameLower, "coin", 1, true) and (obj.Name == "Coin_Server" or obj.Name == "Handle" or obj:IsA("MeshPart") or obj:IsA("Part")) then
+		return true
+	end
+	return false
+end
+
+local function scanCoins()
+	table.clear(cachedCoins)
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if isCoinPart(desc) then
+			table.insert(cachedCoins, desc)
+		end
+	end
+end
+
+local function getClosestCoin(fromPos)
+	local now = os.clock()
+	if now - lastCoinScan >= Config.CoinScanInterval or #cachedCoins == 0 then
+		lastCoinScan = now
+		scanCoins()
+	end
+
+	local bestCoin = nil
+	local bestDist = math.huge
+
+	for i = #cachedCoins, 1, -1 do
+		local coin = cachedCoins[i]
+		if coin and coin.Parent and coin:IsA("BasePart") then
+			local dist = (coin.Position - fromPos).Magnitude
+			if dist < bestDist then
+				bestDist = dist
+				bestCoin = coin
+			end
+		else
+			table.remove(cachedCoins, i)
+		end
+	end
+
+	return bestCoin
+end
+
+local function updateCoinFarm(dt)
+	if not Config.CoinFarmEnabled then
+		currentCoinTarget = nil
+		return
+	end
+
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not hum or not root or hum.Health <= 0 then
+		currentCoinTarget = nil
+		return
+	end
+
+	if not currentCoinTarget or not currentCoinTarget.Parent or not currentCoinTarget:IsA("BasePart") then
+		currentCoinTarget = getClosestCoin(root.Position)
+	elseif os.clock() - lastCoinScan >= Config.CoinScanInterval then
+		local closerCoin = getClosestCoin(root.Position)
+		if closerCoin then
+			currentCoinTarget = closerCoin
+		end
+	end
+
+	if currentCoinTarget then
+		local targetPos = currentCoinTarget.Position
+		local delta = targetPos - root.Position
+		local dist = delta.Magnitude
+		local speed = Config.CoinFarmSpeedValues[Config.CoinFarmSpeedIndex] or 42
+		local step = speed * math.min(dt, 0.05)
+
+		hum.PlatformStand = false
+		if dist > 0.1 then
+			local dir = delta.Unit
+			local moveDist = math.min(step, dist)
+			root.AssemblyLinearVelocity = dir * speed
+			root.CFrame = CFrame.new(root.Position + dir * moveDist, Vector3.new(targetPos.X, root.Position.Y, targetPos.Z))
+		else
+			root.AssemblyLinearVelocity = Vector3.zero
+			currentCoinTarget = getClosestCoin(root.Position)
+		end
+	end
+end
+
 LocalPlayer.CharacterAdded:Connect(function(char)
 	table.clear(savedPartCollisions)
+	currentCoinTarget = nil
 	local hum = char:WaitForChild("Humanoid", 5)
-	if hum then applyMovementStats(hum) end
+	if hum then
+		applyMovementStats(hum)
+	end
 end)
 
+-- Минималистичный GUI (ПК / Телефон / Планшет)
 local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 local oldGui = playerGui:FindFirstChild("MM2_MiniHub")
 if oldGui then oldGui:Destroy() end
 
-local expandedHeight = 326
+local expandedHeight = 382
 local collapsedHeight = 30
 
 local screenGui = Instance.new("ScreenGui")
@@ -359,7 +511,7 @@ screenGui.Parent = playerGui
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "Main"
 mainFrame.Size = UDim2.fromOffset(188, expandedHeight)
-mainFrame.Position = UDim2.new(0, 14, 0.25, 0)
+mainFrame.Position = UDim2.new(0, 14, 0.2, 0)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
 mainFrame.BackgroundTransparency = 0.12
 mainFrame.BorderSizePixel = 0
@@ -376,32 +528,45 @@ stroke.Transparency = 0.85
 stroke.Thickness = 1
 stroke.Parent = mainFrame
 
+-- Перетаскивание окна (работает на мыши и тачскрине)
 do
 	local dragging = false
 	local dragInput, dragStart, startPos
+
 	mainFrame.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragStart = input.Position
 			startPos = mainFrame.Position
+
 			input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then dragging = false end
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
 			end)
 		end
 	end)
+
 	mainFrame.InputChanged:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 			dragInput = input
 		end
 	end)
+
 	UserInputService.InputChanged:Connect(function(input)
 		if input == dragInput and dragging then
 			local delta = input.Position - dragStart
-			mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+			mainFrame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
 		end
 	end)
 end
 
+-- Заголовок + кнопка сворачивания
 local titleLabel = Instance.new("TextLabel")
 titleLabel.Size = UDim2.new(1, -34, 0, 26)
 titleLabel.Position = UDim2.fromOffset(10, 2)
@@ -446,21 +611,26 @@ local function makeToggle(textPrefix, initialState, onToggle)
 	btn.TextSize = 11
 	btn.Font = Enum.Font.GothamSemibold
 	btn.Parent = bodyFrame
+
 	local bCorner = Instance.new("UICorner")
 	bCorner.CornerRadius = UDim.new(0, 7)
 	bCorner.Parent = btn
+
 	local state = initialState
 	local function refresh()
 		btn.Text = textPrefix .. ": " .. (state and "ON" or "OFF")
 		btn.BackgroundColor3 = state and Color3.fromRGB(46, 125, 80) or Color3.fromRGB(38, 42, 50)
 		btn.TextColor3 = state and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(185, 190, 200)
 	end
+
 	refresh()
+
 	btn.MouseButton1Click:Connect(function()
 		state = not state
 		refresh()
 		onToggle(state)
 	end)
+
 	return btn
 end
 
@@ -469,6 +639,7 @@ local function makeCycleRow(labelText, initialValueText, onCycle)
 	row.Size = UDim2.new(1, 0, 0, 22)
 	row.BackgroundTransparency = 1
 	row.Parent = bodyFrame
+
 	local mainBtn = Instance.new("TextButton")
 	mainBtn.Size = UDim2.new(1, -46, 1, 0)
 	mainBtn.BackgroundColor3 = Color3.fromRGB(32, 35, 42)
@@ -477,9 +648,11 @@ local function makeCycleRow(labelText, initialValueText, onCycle)
 	mainBtn.Font = Enum.Font.Gotham
 	mainBtn.Text = labelText .. ": " .. initialValueText
 	mainBtn.Parent = row
+
 	local mCorner = Instance.new("UICorner")
 	mCorner.CornerRadius = UDim.new(0, 6)
 	mCorner.Parent = mainBtn
+
 	local cycleBtn = Instance.new("TextButton")
 	cycleBtn.Size = UDim2.fromOffset(42, 22)
 	cycleBtn.Position = UDim2.new(1, -42, 0, 0)
@@ -489,16 +662,20 @@ local function makeCycleRow(labelText, initialValueText, onCycle)
 	cycleBtn.Font = Enum.Font.GothamBold
 	cycleBtn.Text = "SET"
 	cycleBtn.Parent = row
+
 	local cCorner = Instance.new("UICorner")
 	cCorner.CornerRadius = UDim.new(0, 6)
 	cCorner.Parent = cycleBtn
+
 	cycleBtn.MouseButton1Click:Connect(function()
 		local nextVal = onCycle()
 		mainBtn.Text = labelText .. ": " .. tostring(nextVal)
 	end)
+
 	return mainBtn
 end
 
+-- Визуалы, Aimbot и Coin Farm
 makeToggle("ESP", Config.ESPEnabled, function(val)
 	Config.ESPEnabled = val
 	updateESP()
@@ -526,6 +703,7 @@ roleBtn.TextSize = 11
 roleBtn.Font = Enum.Font.Gotham
 roleBtn.Text = "TARGET: ALL"
 roleBtn.Parent = bodyFrame
+
 local rCorner = Instance.new("UICorner")
 rCorner.CornerRadius = UDim.new(0, 6)
 rCorner.Parent = roleBtn
@@ -538,15 +716,39 @@ roleBtn.MouseButton1Click:Connect(function()
 	roleBtn.Text = "TARGET: " .. string.upper(Config.TargetRole)
 end)
 
+makeToggle("COIN FARM", Config.CoinFarmEnabled, function(val)
+	Config.CoinFarmEnabled = val
+	currentCoinTarget = nil
+	if val then
+		scanCoins()
+	else
+		local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if root then
+			root.AssemblyLinearVelocity = Vector3.zero
+		end
+		restoreNoclipCollisions()
+	end
+end)
+
+makeCycleRow("FARM SPD", tostring(Config.CoinFarmSpeedValues[Config.CoinFarmSpeedIndex]), function()
+	Config.CoinFarmSpeedIndex = (Config.CoinFarmSpeedIndex % #Config.CoinFarmSpeedValues) + 1
+	return Config.CoinFarmSpeedValues[Config.CoinFarmSpeedIndex]
+end)
+
+-- Движение: Fly, Noclip, Speed, Jump
 makeToggle("FLY", Config.FlyEnabled, function(val)
 	Config.FlyEnabled = val
 	local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-	if not val and root then root.AssemblyLinearVelocity = Vector3.zero end
+	if not val and root then
+		root.AssemblyLinearVelocity = Vector3.zero
+	end
 end)
 
 makeToggle("NOCLIP", Config.NoclipEnabled, function(val)
 	Config.NoclipEnabled = val
-	if not val then restoreNoclipCollisions() end
+	if not val and not Config.CoinFarmEnabled then
+		restoreNoclipCollisions()
+	end
 end)
 
 local speedLabelBtn = makeCycleRow("SPEED", tostring(Config.SpeedValues[Config.SpeedIndex]), function()
@@ -594,6 +796,7 @@ minimizeBtn.MouseButton1Click:Connect(function()
 	mainFrame.Size = minimized and UDim2.fromOffset(188, collapsedHeight) or UDim2.fromOffset(188, expandedHeight)
 end)
 
+-- Основной цикл обновления ESP, визуалов, движения, автофарма и наведения камеры
 local lastEspUpdate = 0
 RunService.RenderStepped:Connect(function(dt)
 	local now = os.clock()
@@ -604,9 +807,16 @@ RunService.RenderStepped:Connect(function(dt)
 
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if hum then applyMovementStats(hum) end
+	if hum then
+		applyMovementStats(hum)
+	end
+
 	updateNoclip()
-	updateFly(dt)
+	if Config.CoinFarmEnabled then
+		updateCoinFarm(dt)
+	else
+		updateFly(dt)
+	end
 
 	if Config.AimbotEnabled then
 		local targetPart = getBestTarget()
